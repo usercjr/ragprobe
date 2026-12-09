@@ -5,3 +5,4 @@ __pycache__/
 ragprobe_out/
 _preview/
 .ragprobe_cache/
+.env

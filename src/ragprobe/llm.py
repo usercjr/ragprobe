@@ -13,12 +13,25 @@ import threading
 import time
 
 
+def load_dotenv(path: str = '.env'):
+    """Read KEY=VALUE lines from a .env file into os.environ (existing variables win)."""
+    if not os.path.exists(path):
+        return
+    for line in open(path, encoding='utf-8-sig'):
+        line = line.strip()
+        if line and not line.startswith('#') and '=' in line:
+            k, v = line.split('=', 1)
+            os.environ.setdefault(k.strip(), v.strip().strip('"').strip("'"))
+
+
 class LLM:
     def __init__(self, base_url: str | None = None, api_key: str | None = None, model: str | None = None):
         from openai import OpenAI
+        load_dotenv()
         key = api_key or os.environ.get('RAGPROBE_LLM_API_KEY') or os.environ.get('DEEPSEEK_API_KEY')
         if not key:
-            raise RuntimeError('No API key: set RAGPROBE_LLM_API_KEY (or DEEPSEEK_API_KEY).')
+            raise RuntimeError('No API key: set RAGPROBE_LLM_API_KEY or DEEPSEEK_API_KEY, '
+                               'as an environment variable or in a .env file in the current folder.')
         self.base_url = base_url or os.environ.get('RAGPROBE_LLM_BASE_URL', 'https://api.deepseek.com')
         self.model = model or os.environ.get('RAGPROBE_LLM_MODEL', 'deepseek-chat')
         self.client = OpenAI(api_key=key, base_url=self.base_url, timeout=120)
