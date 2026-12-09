@@ -17,8 +17,24 @@ import tempfile
 import threading
 import time
 
-import fitz
-import gradio as gr
+
+def _use_hf_mirror_if_blocked():
+    """Hosts in mainland China often cannot reach huggingface.co; fall back to hf-mirror for model downloads.
+    Must run before gradio / huggingface_hub are imported: huggingface_hub reads HF_ENDPOINT once at import."""
+    if os.environ.get('HF_ENDPOINT'):
+        return
+    import urllib.request
+    try:
+        urllib.request.urlopen('https://huggingface.co', timeout=5)
+    except Exception as e:
+        os.environ['HF_ENDPOINT'] = 'https://hf-mirror.com'
+        print(f'huggingface.co unreachable ({e!r}); using {os.environ["HF_ENDPOINT"]}', flush=True)
+
+
+_use_hf_mirror_if_blocked()
+
+import fitz  # noqa: E402
+import gradio as gr  # noqa: E402
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'src'))
 from ragprobe.llm import LLM, load_dotenv  # noqa: E402
@@ -26,20 +42,6 @@ from ragprobe.pipeline import run  # noqa: E402
 from ragprobe.report import render  # noqa: E402
 
 load_dotenv()
-
-
-def _use_hf_mirror_if_blocked():
-    """Hosts in mainland China often cannot reach huggingface.co; fall back to hf-mirror for model downloads."""
-    if os.environ.get('HF_ENDPOINT'):
-        return
-    import urllib.request
-    try:
-        urllib.request.urlopen('https://huggingface.co', timeout=5)
-    except Exception:
-        os.environ['HF_ENDPOINT'] = 'https://hf-mirror.com'
-
-
-_use_hf_mirror_if_blocked()
 MAX_FILES = int(os.environ.get('RAGPROBE_MAX_FILES', 5))
 MAX_PAGES = int(os.environ.get('RAGPROBE_MAX_PAGES', 40))
 MAX_MB = float(os.environ.get('RAGPROBE_MAX_MB', 20))
