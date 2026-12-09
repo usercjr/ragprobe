@@ -2,6 +2,8 @@
 
 **用你自己的 PDF，找出 RAG 掉分掉在哪一环：解析、分块，还是检索。**
 
+**在线试用**：[魔搭创空间 · RAG 文档掉分诊断](https://www.modelscope.cn/studios/Reyn131/ragprobe)（免费 CPU，上传 PDF 即可，不需要自己的 API key）
+
 > English: ragprobe runs your own PDFs through several parser × chunker combinations. It generates test questions from the PDF's own text layer (so no parser is favoured) and judges retrieval by *position* in the original document. For every question it reports where the evidence was lost: in parsing, in chunking, or in retrieval. It also flags pages a parser silently dropped.
 
 ## 为什么需要它
