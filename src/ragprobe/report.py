@@ -64,9 +64,11 @@ def _advice(res: dict) -> list[str]:
             if hi['recall@5'] - lo['recall@5'] >= 5:
                 tips.append(f'同一个解析器 <b>{e(p)}</b>，只换分块方式就差 {hi["recall@5"] - lo["recall@5"]:.1f} 分'
                             f'（{e(lo["chunker"])} → {e(hi["chunker"])}）。先调分块，再考虑换解析器。')
+    told = set()
     for c in combos:
-        if c['parse_lost'] >= 10:
-            tips.append(f'<b>{e(c["combo"])}</b> 有 {c["parse_lost"]}% 的题，证据在解析阶段就丢了，换分块和检索都救不回来。')
+        if c['parse_lost'] >= 10 and c['parser'] not in told:  # parsing loss is the same for every chunker
+            told.add(c['parser'])
+            tips.append(f'<b>{e(c["parser"])}</b> 有 {c["parse_lost"]}% 的题，证据在解析阶段就丢了，换分块和检索都救不回来。')
         if c['chunk_lost'] >= 10:
             tips.append(f'<b>{e(c["combo"])}</b> 有 {c["chunk_lost"]}% 的题，证据解析出来了但被分块切碎或打乱，试试更大的块或按结构切。')
     for p, n in lost.items():
