@@ -21,13 +21,16 @@ def log(*a):
 
 
 def run(pdf_dir: str, out: str, parsers: list[str], chunkers: list[str], n_questions: int = 12,
-        embed_model: str = 'BAAI/bge-small-zh-v1.5', questions_file: str | None = None, llm=None) -> dict:
+        embed_model: str = 'BAAI/bge-small-zh-v1.5', questions_file: str | None = None, llm=None,
+        on_log=None, diagnose_only: bool = False) -> dict:
+    """on_log(message) receives progress messages (default: print with a timestamp)."""
+    say = on_log or log
     pdfs = sorted(glob.glob(os.path.join(pdf_dir, '*.pdf')))
     if not pdfs:
         raise SystemExit(f'no PDFs in {pdf_dir}')
     os.makedirs(out, exist_ok=True)
     docs = {os.path.splitext(os.path.basename(p))[0]: p for p in pdfs}
-    log(f'{len(docs)} PDFs; parsers={parsers}; chunkers={chunkers}')
+    say(f'{len(docs)} PDFs; parsers={parsers}; chunkers={chunkers}')
 
     layers = {d: TextLayer.from_pdf(p, d) for d, p in docs.items()}
 
@@ -36,14 +39,23 @@ def run(pdf_dir: str, out: str, parsers: list[str], chunkers: list[str], n_quest
     for parser in parsers:
         t0 = time.time()
         for i, (d, p) in enumerate(docs.items()):
+            say(f'  {parser}: parsing {d} ({i + 1}/{len(docs)})')
             parsed[parser][d] = P.parse(parser, p, os.path.join(out, 'parsed', parser, f'{d}.json'))
             if parsed[parser][d].get('error'):
-                log(f'  {parser} failed on {d}: {parsed[parser][d]["error"][:200]}')
-        log(f'parsed with {parser} ({time.time() - t0:.0f}s)')
+                say(f'  {parser} failed on {d}: {parsed[parser][d]["error"][:200]}')
+        say(f'parsed with {parser} ({time.time() - t0:.0f}s)')
 
     # 2. question-free checks
     lost = [asdict(x) for d, tl in layers.items() for x in find_lost_pages(tl, {p: parsed[p][d] for p in parsers})]
     profiles = [doc_profile(tl) for tl in layers.values()]
+    settings = {'parsers': parsers, 'chunkers': chunkers, 'embed_model': embed_model, 'k': 5}
+    empty = {'docs': profiles, 'lost_pages': lost, 'questions': [], 'combos': [], 'by_doc': {}, 'by_type': {},
+             'per_question': {}, 'settings': settings}
+    if diagnose_only:
+        say('page check only (no questions)')
+        empty['question_info'] = {'source': None}
+        json.dump(empty, open(os.path.join(out, 'results.json'), 'w', encoding='utf-8'), ensure_ascii=False, indent=1)
+        return empty
 
     # 3. questions
     qs, q_info = [], {'source': None, 'rejected': {}, 'unlocated': 0}
@@ -68,10 +80,14 @@ def run(pdf_dir: str, out: str, parsers: list[str], chunkers: list[str], n_quest
             Q.save(got, f); qs += got
             for k, v in rej.items():
                 q_info['rejected'][k] = q_info['rejected'].get(k, 0) + v
-            log(f'  questions for {d}: {len(got)} kept, rejected {rej or "none"}')
+            say(f'  questions for {d}: {len(got)} kept, rejected {rej or "none"}')
         if llm is not None:
             q_info['llm'] = {'model': llm.model, **llm.usage}
-    log(f'{len(qs)} questions')
+    say(f'{len(qs)} questions')
+    if not qs:  # e.g. only scanned pages: nothing to score, keep the page check
+        empty['question_info'] = q_info
+        json.dump(empty, open(os.path.join(out, 'results.json'), 'w', encoding='utf-8'), ensure_ascii=False, indent=1)
+        return empty
 
     # 4. retrieve and score every combination
     emb = Embedder(embed_model, cache_dir=os.path.join(out, '.cache', 'emb'))
@@ -88,7 +104,7 @@ def run(pdf_dir: str, out: str, parsers: list[str], chunkers: list[str], n_quest
             per_q[name] = res
             combos.append({'combo': name, 'parser': parser, 'chunker': ch, 'n_chunks': len(chunks),
                            'sec_per_page': round(sum(secs) / n_pages, 2) if secs else None, **summarize(res)})
-            log(f'  {name}: R@5={combos[-1]["recall@5"]} {", ".join(f"{s}={combos[-1][s]}" for s in STAGES[1:])}')
+            say(f'  {name}: R@5={combos[-1]["recall@5"]} {", ".join(f"{s}={combos[-1][s]}" for s in STAGES[1:])}')
             chunk_store = {i: (c.doc, c.page, c.text[:400]) for i, c in enumerate(chunks)}
             for r in res:  # keep only what the report shows
                 r.top = [(chunk_store[ci], ok) for ci, ok in r.top[:1]]
@@ -102,7 +118,7 @@ def run(pdf_dir: str, out: str, parsers: list[str], chunkers: list[str], n_quest
         'docs': profiles, 'lost_pages': lost, 'questions': [asdict(q) | {'regions': None} for q in qs],
         'question_info': q_info, 'combos': combos, 'by_doc': by_doc, 'by_type': by_type,
         'per_question': {name: [asdict(r) for r in res] for name, res in per_q.items()},
-        'settings': {'parsers': parsers, 'chunkers': chunkers, 'embed_model': embed_model, 'k': 5},
+        'settings': settings,
     }
     json.dump(result, open(os.path.join(out, 'results.json'), 'w', encoding='utf-8'), ensure_ascii=False, indent=1)
     return result

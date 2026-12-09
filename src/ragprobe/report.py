@@ -40,8 +40,9 @@ def _legend() -> str:
 def _advice(res: dict) -> list[str]:
     tips = []
     combos = res['combos']
+    lost = Counter(x['parser'] for x in res['lost_pages'])
     if not combos:
-        return tips
+        return _page_tips(res, lost)
     n = combos[0]['n']
     if 0 < n < 100:
         tips.append(f'只有 {n} 道题，<b>一道题就是 {100 / n:.1f} 分</b>。几分的差距可能只是一两道题，'
@@ -49,7 +50,6 @@ def _advice(res: dict) -> list[str]:
     best = max(combos, key=lambda c: (c['recall@5'], -(c['sec_per_page'] or 0)))
     near = [c for c in combos if best['recall@5'] - c['recall@5'] <= 5]
     fastest = min(near, key=lambda c: c['sec_per_page'] if c['sec_per_page'] is not None else 1e9)
-    lost = Counter(x['parser'] for x in res['lost_pages'])
     caveat = (f'<br>但注意：{e(best["parser"])} 有 {lost[best["parser"]]} 页内容整页丢失，分数只覆盖能出题的页面，'
               f'丢掉的页如果是扫描件，根本不会出题，也就不会扣分。' if lost.get(best['parser']) else '')
     tips.append(f'分数最高的是 <b>{e(best["combo"])}</b>（Recall@5 {best["recall@5"]}）。'
@@ -71,6 +71,11 @@ def _advice(res: dict) -> list[str]:
             tips.append(f'<b>{e(c["parser"])}</b> 有 {c["parse_lost"]}% 的题，证据在解析阶段就丢了，换分块和检索都救不回来。')
         if c['chunk_lost'] >= 10:
             tips.append(f'<b>{e(c["combo"])}</b> 有 {c["chunk_lost"]}% 的题，证据解析出来了但被分块切碎或打乱，试试更大的块或按结构切。')
+    return tips + _page_tips(res, lost)
+
+
+def _page_tips(res: dict, lost: Counter) -> list[str]:
+    tips = []
     for p, n in lost.items():
         tips.append(f'<b>{e(p)}</b> 有 {n} 页内容几乎全部丢失，而且没有报错，详见“页面体检”。')
     scanned = sum(d['scanned_pages'] for d in res['docs'])
@@ -91,55 +96,58 @@ def render(res: dict, path: str) -> str:
 
     parts.append('<h2>结论</h2>' + ''.join(f'<div class="alert">{t}</div>' for t in _advice(res)))
 
-    # combos
-    parts.append('<h2>各组合对比</h2>' + _legend())
-    parts.append('<table><tr><th>解析器 | 分块</th><th>Recall@5</th><th>MRR@10</th><th>题目去向</th><th>解析丢失</th>'
-                 '<th>分块后对不上</th><th>检索没排上</th><th>块数</th><th>每页秒数</th></tr>')
-    top = max(c['recall@5'] for c in combos) if combos else 0
-    for c in sorted(combos, key=lambda c: -c['recall@5']):
-        cls = ' class="num best"' if c['recall@5'] == top else ' class="num"'
-        parts.append(f'<tr><td>{e(c["combo"])}</td><td{cls}>{c["recall@5"]}</td><td class="num">{c["mrr@10"]}</td>'
-                     f'<td>{_bar(c)}</td><td class="num">{c["parse_lost"]}%</td><td class="num">{c["chunk_lost"]}%</td>'
-                     f'<td class="num">{c["retrieval_miss"]}%</td><td class="num">{c["n_chunks"]}</td>'
-                     f'<td class="num">{c["sec_per_page"] if c["sec_per_page"] is not None else "–"}</td></tr>')
-    parts.append('</table><p class="muted">题目去向：每道题按“解析 → 分块 → 检索”逐环检查，记在第一个失败的环节。'
-                 '“分块后对不上”也包括块里的文字顺序被打乱、无法定位回原文的情况（常见于表格）。</p>')
-
-    # by doc
     names = [c['combo'] for c in combos]
-    parts.append('<h2>按文档：哪些是难文档</h2><p class="muted">各组合差距大的文档排在前面。'
-                 '差距大说明这份文档上解析或分块的选择很关键；差距小的文档用哪个组合都行。</p>')
-    rows = []
-    for d in docs:
-        vals = [res['by_doc'][n][d['doc']] for n in names]
-        if not vals or vals[0]['n'] == 0:
-            continue
-        r5 = [v['recall@5'] for v in vals]
-        rows.append((max(r5) - min(r5), d, vals))
-    rows.sort(key=lambda x: -x[0])
-    parts.append('<table><tr><th>文档</th><th>题数</th><th>页面</th>' + ''.join(f'<th>{e(n)}</th>' for n in names) + '<th>差距</th></tr>')
-    for spread, d, vals in rows:
-        flags = []
-        if d['scanned_pages']:
-            flags.append(f'{d["scanned_pages"]} 页扫描')
-        if d['tall_pages']:
-            flags.append(f'{d["tall_pages"]} 页超长')
-        hi, lo = max(v['recall@5'] for v in vals), min(v['recall@5'] for v in vals)
-        cells = ''.join(f'<td class="num{" best" if v["recall@5"] == hi and spread else ""}{" worst" if v["recall@5"] == lo and spread else ""}">{v["recall@5"]}</td>'
-                        for v in vals)
-        parts.append(f'<tr><td>{e(d["doc"])}</td><td class="num">{vals[0]["n"]}</td><td>{d["pages"]} 页 {e("，".join(flags))}</td>'
-                     f'{cells}<td class="num">{spread:.0f}</td></tr>')
-    parts.append('</table>')
+    if not combos:
+        parts.append('<div class="ok">这次只做了页面体检，没有出题和打分。填入 API key 后再运行，就能看到各组合的检索对比。</div>')
+    else:
+        # combos
+        parts.append('<h2>各组合对比</h2>' + _legend())
+        parts.append('<table><tr><th>解析器 | 分块</th><th>Recall@5</th><th>MRR@10</th><th>题目去向</th><th>解析丢失</th>'
+                     '<th>分块后对不上</th><th>检索没排上</th><th>块数</th><th>每页秒数</th></tr>')
+        top = max(c['recall@5'] for c in combos) if combos else 0
+        for c in sorted(combos, key=lambda c: -c['recall@5']):
+            cls = ' class="num best"' if c['recall@5'] == top else ' class="num"'
+            parts.append(f'<tr><td>{e(c["combo"])}</td><td{cls}>{c["recall@5"]}</td><td class="num">{c["mrr@10"]}</td>'
+                         f'<td>{_bar(c)}</td><td class="num">{c["parse_lost"]}%</td><td class="num">{c["chunk_lost"]}%</td>'
+                         f'<td class="num">{c["retrieval_miss"]}%</td><td class="num">{c["n_chunks"]}</td>'
+                         f'<td class="num">{c["sec_per_page"] if c["sec_per_page"] is not None else "–"}</td></tr>')
+        parts.append('</table><p class="muted">题目去向：每道题按“解析 → 分块 → 检索”逐环检查，记在第一个失败的环节。'
+                     '“分块后对不上”也包括块里的文字顺序被打乱、无法定位回原文的情况（常见于表格）。</p>')
 
-    # by question type
-    types = sorted({t for v in res['by_type'].values() for t in v})
-    if len(types) > 1:
-        parts.append('<h2>按题型</h2><table><tr><th>组合</th>' + ''.join(f'<th>{e(t)}</th>' for t in types) + '</tr>')
-        for n in names:
-            parts.append(f'<tr><td>{e(n)}</td>' + ''.join(
-                f'<td class="num">{res["by_type"][n].get(t, {}).get("recall@5", "–")}'
-                f' <span class="muted">({res["by_type"][n].get(t, {}).get("n", 0)})</span></td>' for t in types) + '</tr>')
+        # by doc
+        parts.append('<h2>按文档：哪些是难文档</h2><p class="muted">各组合差距大的文档排在前面。'
+                     '差距大说明这份文档上解析或分块的选择很关键；差距小的文档用哪个组合都行。</p>')
+        rows = []
+        for d in docs:
+            vals = [res['by_doc'][n][d['doc']] for n in names]
+            if not vals or vals[0]['n'] == 0:
+                continue
+            r5 = [v['recall@5'] for v in vals]
+            rows.append((max(r5) - min(r5), d, vals))
+        rows.sort(key=lambda x: -x[0])
+        parts.append('<table><tr><th>文档</th><th>题数</th><th>页面</th>' + ''.join(f'<th>{e(n)}</th>' for n in names) + '<th>差距</th></tr>')
+        for spread, d, vals in rows:
+            flags = []
+            if d['scanned_pages']:
+                flags.append(f'{d["scanned_pages"]} 页扫描')
+            if d['tall_pages']:
+                flags.append(f'{d["tall_pages"]} 页超长')
+            hi, lo = max(v['recall@5'] for v in vals), min(v['recall@5'] for v in vals)
+            cells = ''.join(f'<td class="num{" best" if v["recall@5"] == hi and spread else ""}{" worst" if v["recall@5"] == lo and spread else ""}">{v["recall@5"]}</td>'
+                            for v in vals)
+            parts.append(f'<tr><td>{e(d["doc"])}</td><td class="num">{vals[0]["n"]}</td><td>{d["pages"]} 页 {e("，".join(flags))}</td>'
+                         f'{cells}<td class="num">{spread:.0f}</td></tr>')
         parts.append('</table>')
+
+        # by question type
+        types = sorted({t for v in res['by_type'].values() for t in v})
+        if len(types) > 1:
+            parts.append('<h2>按题型</h2><table><tr><th>组合</th>' + ''.join(f'<th>{e(t)}</th>' for t in types) + '</tr>')
+            for n in names:
+                parts.append(f'<tr><td>{e(n)}</td>' + ''.join(
+                    f'<td class="num">{res["by_type"][n].get(t, {}).get("recall@5", "–")}'
+                    f' <span class="muted">({res["by_type"][n].get(t, {}).get("n", 0)})</span></td>' for t in types) + '</tr>')
+            parts.append('</table>')
 
     # lost pages
     parts.append('<h2>页面体检：被静默丢掉的页</h2>')
@@ -153,30 +161,31 @@ def render(res: dict, path: str) -> str:
     else:
         parts.append('<div class="ok">没有发现被整页丢掉的内容。</div>')
 
-    # disagreements
-    parts.append('<h2>失败样例：同一道题，各组合的结果不同</h2>')
-    qs = {q['id']: q for q in res['questions']}
-    pq = res['per_question']
-    shown = 0
-    for i, qid in enumerate(q['id'] for q in res['questions']):
-        stages = {n: pq[n][i]['stage'] for n in names}
-        if len(set(stages.values())) < 2:
-            continue
-        q = qs[qid]
-        parts.append(f'<h3 style="font-size:15px">{e(q["question"])}</h3><p class="muted">{e(q["doc"])} 第 {q["page"] + 1} 页 · 答案：{e(q["answer"])}</p>'
-                     f'<pre>{e(q["evidence"])}</pre><table><tr><th>组合</th><th>结果</th><th>排第一的块</th></tr>')
-        for n in names:
-            r = pq[n][i]
-            top1 = r['top'][0][0] if r['top'] else None
-            parts.append(f'<tr><td>{e(n)}</td><td style="color:{STAGE_COLOR[r["stage"]]}">{STAGE_LABEL[r["stage"]]}'
-                         f'{f"（第 {r["rank"]} 名）" if r["rank"] else ""}</td>'
-                         f'<td>{f"<pre>{e(top1[2])}</pre><span class=muted>{e(top1[0])} 第 {top1[1] + 1} 页</span>" if top1 else "–"}</td></tr>')
-        parts.append('</table>')
-        shown += 1
-        if shown >= 15:
-            break
-    if not shown:
-        parts.append('<div class="ok">所有组合在每道题上的结果都一样。</div>')
+    if combos:
+        # disagreements
+        parts.append('<h2>失败样例：同一道题，各组合的结果不同</h2>')
+        qs = {q['id']: q for q in res['questions']}
+        pq = res['per_question']
+        shown = 0
+        for i, qid in enumerate(q['id'] for q in res['questions']):
+            stages = {n: pq[n][i]['stage'] for n in names}
+            if len(set(stages.values())) < 2:
+                continue
+            q = qs[qid]
+            parts.append(f'<h3 style="font-size:15px">{e(q["question"])}</h3><p class="muted">{e(q["doc"])} 第 {q["page"] + 1} 页 · 答案：{e(q["answer"])}</p>'
+                         f'<pre>{e(q["evidence"])}</pre><table><tr><th>组合</th><th>结果</th><th>排第一的块</th></tr>')
+            for n in names:
+                r = pq[n][i]
+                top1 = r['top'][0][0] if r['top'] else None
+                parts.append(f'<tr><td>{e(n)}</td><td style="color:{STAGE_COLOR[r["stage"]]}">{STAGE_LABEL[r["stage"]]}'
+                             f'{f"（第 {r["rank"]} 名）" if r["rank"] else ""}</td>'
+                             f'<td>{f"<pre>{e(top1[2])}</pre><span class=muted>{e(top1[0])} 第 {top1[1] + 1} 页</span>" if top1 else "–"}</td></tr>')
+            parts.append('</table>')
+            shown += 1
+            if shown >= 15:
+                break
+        if not shown:
+            parts.append('<div class="ok">所有组合在每道题上的结果都一样。</div>')
 
     # how
     rej = qi.get('rejected') or {}
