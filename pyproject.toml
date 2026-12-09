@@ -1,0 +1,24 @@
+[project]
+name = "ragprobe"
+version = "0.1.0"
+description = "Find where your PDFs lose points in RAG: parsing, chunking or retrieval. Bring your own documents."
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT"
+dependencies = [
+  "pymupdf>=1.24",
+  "pymupdf4llm>=0.0.17",
+  "numpy>=1.26",
+  "sentence-transformers>=3.0",
+  "openai>=1.40",
+]
+
+[project.scripts]
+ragprobe = "ragprobe.cli:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/ragprobe"]

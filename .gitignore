@@ -1,0 +1,7 @@
+.venv/
+__pycache__/
+*.pyc
+*.egg-info/
+ragprobe_out/
+_preview/
+.ragprobe_cache/
