@@ -19,7 +19,7 @@ SYSTEM_ZH = """你是 RAG 检索评测的出题人。根据给出的文档片段
 要求：
 1. 每道题只能依据其中一个编号块回答，答案必须能在那个块里找到。
 2. 问题要能脱离文档单独看懂：写出具体的名称（公司、标准号、条款、表格名、人名等），不要写“本文”“上表”“该公司”这类离开文档就不知所指的说法。
-3. 题型尽量多样：数字或日期、表格中的某个单元格、定义或结论、列举。不要出凭常识就能回答的题。
+3. 题型尽量多样：数字或日期、表格中的某个单元格、定义或结论、列举。不要出凭常识就能回答的题（例如课本常识），问题里也不能直接出现答案。
 4. evidence 必须从块里原样复制一段连续文字（20 到 150 字），且包含答案。不要改写、不要加省略号。
 5. answer 尽量短（一个数、一个名称或一句话）。
 只输出 JSON：{"questions": [{"block": 块编号, "question": "...", "answer": "...", "evidence": "...", "type": "number|table|fact|list"}]}"""
@@ -28,7 +28,7 @@ SYSTEM_EN = """You write evaluation questions for a RAG retrieval test, based on
 Rules:
 1. Each question must be answerable from exactly one numbered block.
 2. Questions must make sense on their own: name the specific entity (company, standard, section, table, person); never "this document", "the table above", "the company".
-3. Mix types: numbers/dates, a cell in a table, a definition or conclusion, a list. No questions answerable from general knowledge.
+3. Mix types: numbers/dates, a cell in a table, a definition or conclusion, a list. No questions answerable from general knowledge, and never put the answer in the question.
 4. "evidence" must be copied verbatim from the block: one contiguous span of 10-60 words that contains the answer. No paraphrase, no ellipsis.
 5. Keep "answer" short.
 Output JSON only: {"questions": [{"block": n, "question": "...", "answer": "...", "evidence": "...", "type": "number|table|fact|list"}]}"""
@@ -92,6 +92,8 @@ def _validate(tl: TextLayer, item: dict, blocks: dict, page: int):
         return None, 'evidence not verbatim'
     if coverage(a_n, ev_n) < 0.6 and a_n not in ev_n:
         return None, 'answer not in evidence'
+    if len(a_n) >= 2 and a_n in norm(q):
+        return None, 'answer given away in question'
     regions = tl.locate(ev_n, min_frac=0.6, max_regions=3)
     if not regions or int(tl.page_of[regions[0][0]]) != page:
         return None, 'evidence not located'
@@ -100,9 +102,13 @@ def _validate(tl: TextLayer, item: dict, blocks: dict, page: int):
 
 
 def generate(tl: TextLayer, llm, n_questions: int = 12, per_page: int = 3, workers: int = 4) -> tuple[list[Question], dict]:
-    """Ask the LLM for questions page by page; keep only those whose evidence is found in the text layer."""
+    """Ask the LLM for questions page by page; keep only those whose evidence is found in the text layer.
+    Documents with few usable pages get more questions per page (up to 8), so short documents are not
+    under-sampled."""
     title = _title(tl)
     pages = _pick_pages(tl, math.ceil(n_questions / per_page))
+    if pages:
+        per_page = min(8, max(per_page, math.ceil(n_questions / len(pages))))
     rejected: dict[str, int] = {}
 
     def one(page):

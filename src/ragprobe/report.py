@@ -42,6 +42,10 @@ def _advice(res: dict) -> list[str]:
     combos = res['combos']
     if not combos:
         return tips
+    n = combos[0]['n']
+    if 0 < n < 100:
+        tips.append(f'只有 {n} 道题，<b>一道题就是 {100 / n:.1f} 分</b>。几分的差距可能只是一两道题，'
+                    f'先看下面“题目去向”和“失败样例”里是哪几道题，再下结论；需要更可靠的数字就加大 --questions。')
     best = max(combos, key=lambda c: (c['recall@5'], -(c['sec_per_page'] or 0)))
     near = [c for c in combos if best['recall@5'] - c['recall@5'] <= 5]
     fastest = min(near, key=lambda c: c['sec_per_page'] if c['sec_per_page'] is not None else 1e9)

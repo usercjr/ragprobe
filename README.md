@@ -70,7 +70,7 @@ Windows PowerShell 下这样设置 key：`$env:DEEPSEEK_API_KEY = "sk-..."`
 |---|---|
 | `RAGPROBE_LLM_API_KEY`（或 `DEEPSEEK_API_KEY`） | – |
 | `RAGPROBE_LLM_BASE_URL` | `https://api.deepseek.com` |
-| `RAGPROBE_LLM_MODEL` | `deepseek-chat` |
+| `RAGPROBE_LLM_MODEL` | `deepseek-flash` |
 
 每页调用一次，一份文档出 12 道题，大约 4 次调用。题目缓存在 `ragprobe_out/questions/` 里。
 

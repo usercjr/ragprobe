@@ -3,7 +3,7 @@
 Configure with environment variables:
   RAGPROBE_LLM_API_KEY   (falls back to DEEPSEEK_API_KEY)
   RAGPROBE_LLM_BASE_URL  default https://api.deepseek.com
-  RAGPROBE_LLM_MODEL     default deepseek-chat
+  RAGPROBE_LLM_MODEL     default deepseek-flash
 """
 from __future__ import annotations
 
@@ -33,7 +33,7 @@ class LLM:
             raise RuntimeError('No API key: set RAGPROBE_LLM_API_KEY or DEEPSEEK_API_KEY, '
                                'as an environment variable or in a .env file in the current folder.')
         self.base_url = base_url or os.environ.get('RAGPROBE_LLM_BASE_URL', 'https://api.deepseek.com')
-        self.model = model or os.environ.get('RAGPROBE_LLM_MODEL', 'deepseek-chat')
+        self.model = model or os.environ.get('RAGPROBE_LLM_MODEL', 'deepseek-flash')
         self.client = OpenAI(api_key=key, base_url=self.base_url, timeout=120)
         self.usage = {'calls': 0, 'prompt_tokens': 0, 'completion_tokens': 0}
         self._lock = threading.Lock()
