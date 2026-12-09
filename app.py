@@ -26,6 +26,20 @@ from ragprobe.pipeline import run  # noqa: E402
 from ragprobe.report import render  # noqa: E402
 
 load_dotenv()
+
+
+def _use_hf_mirror_if_blocked():
+    """Hosts in mainland China often cannot reach huggingface.co; fall back to hf-mirror for model downloads."""
+    if os.environ.get('HF_ENDPOINT'):
+        return
+    import urllib.request
+    try:
+        urllib.request.urlopen('https://huggingface.co', timeout=5)
+    except Exception:
+        os.environ['HF_ENDPOINT'] = 'https://hf-mirror.com'
+
+
+_use_hf_mirror_if_blocked()
 MAX_FILES = int(os.environ.get('RAGPROBE_MAX_FILES', 5))
 MAX_PAGES = int(os.environ.get('RAGPROBE_MAX_PAGES', 40))
 MAX_MB = float(os.environ.get('RAGPROBE_MAX_MB', 20))
@@ -156,6 +170,30 @@ def build() -> gr.Blocks:
     return demo
 
 
+def warm_up():
+    """Download parser and embedding models in the background, so the first visitor does not wait for them."""
+    from ragprobe import parsers as P
+    from ragprobe.scoring import Embedder
+    work = tempfile.mkdtemp(prefix='ragprobe_warm_')
+    pdf = os.path.join(work, 'warm.pdf')
+    doc = fitz.open(); doc.new_page().insert_text((72, 72), 'ragprobe warm-up 预热'); doc.save(pdf); doc.close()
+    for p in PARSERS:
+        try:
+            P.parse(p, pdf, os.path.join(work, f'{p}.json'))
+        except Exception as e:
+            print('warm-up failed for', p, e, flush=True)
+    try:
+        Embedder(cache_dir=os.path.join(work, 'emb')).encode(['预热'])
+    except Exception as e:
+        print('warm-up failed for embedder', e, flush=True)
+    shutil.rmtree(work, ignore_errors=True)
+    print('warm-up done', flush=True)
+
+
 if __name__ == '__main__':
-    build().queue(max_size=8).launch(server_name=os.environ.get('GRADIO_SERVER_NAME', '127.0.0.1'),
+    if os.environ.get('RAGPROBE_WARM_UP', '1') == '1':
+        threading.Thread(target=warm_up, daemon=True).start()
+    # hosted (Linux) instances must listen on all interfaces; local Windows runs stay on localhost
+    host = os.environ.get('GRADIO_SERVER_NAME') or ('0.0.0.0' if os.name != 'nt' else '127.0.0.1')
+    build().queue(max_size=8).launch(server_name=host,
                                       server_port=int(os.environ.get('PORT', os.environ.get('GRADIO_SERVER_PORT', 7860))))

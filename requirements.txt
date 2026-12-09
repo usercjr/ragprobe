@@ -1,0 +1,9 @@
+# Hosted web app (ModelScope Studio / Hugging Face Spaces). Local CLI users: pip install -e .
+gradio>=5
+huggingface-hub>=1.3,<2
+pymupdf>=1.24
+pymupdf4llm>=0.0.17
+numpy>=1.26
+sentence-transformers>=3.0
+openai>=1.40
+docling
