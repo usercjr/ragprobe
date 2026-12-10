@@ -48,7 +48,8 @@ def run(pdf_dir: str, out: str, parsers: list[str], chunkers: list[str], n_quest
     # 2. question-free checks
     lost = [asdict(x) for d, tl in layers.items() for x in find_lost_pages(tl, {p: parsed[p][d] for p in parsers})]
     profiles = [doc_profile(tl) for tl in layers.values()]
-    settings = {'parsers': parsers, 'chunkers': chunkers, 'embed_model': embed_model, 'k': 5}
+    settings = {'parsers': parsers, 'chunkers': chunkers, 'embed_model': embed_model, 'k': 5,
+                'pdf_dir': os.path.abspath(pdf_dir)}
     empty = {'docs': profiles, 'lost_pages': lost, 'questions': [], 'combos': [], 'by_doc': {}, 'by_type': {},
              'per_question': {}, 'settings': settings}
     if diagnose_only:

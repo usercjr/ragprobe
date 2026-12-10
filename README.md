@@ -4,7 +4,7 @@
 
 **在线试用**：[魔搭创空间 · RAG 文档掉分诊断](https://www.modelscope.cn/studios/Reyn131/ragprobe)（免费 CPU，上传 PDF 即可，不需要自己的 API key）
 
-> English: ragprobe runs your own PDFs through several parser × chunker combinations. It generates test questions from the PDF's own text layer (so no parser is favoured) and judges retrieval by *position* in the original document. For every question it reports where the evidence was lost: in parsing, in chunking, or in retrieval. It also flags pages a parser silently dropped.
+> English: ragprobe runs your own PDFs through several parser × chunker combinations. It generates test questions from the PDF's own text layer (so no parser is favoured) and judges retrieval by *position* in the original document. For every question it reports where the evidence was lost: in parsing, in chunking, or in retrieval. It also flags pages a parser silently dropped. For large collections, `ragprobe learn` turns an evaluation into per-document routing rules (from layout tags read off the text layer), and `ragprobe ingest` routes every document, checks each parse against the text layer, and falls back to another parser when the check fails.
 
 ## 为什么需要它
 
@@ -32,6 +32,8 @@
 - **页面体检**：被整页丢掉的页。
 - **失败样例**：同一道题，各组合排第一的块并排对比。
 - **结论**：根据结果给出的几条建议，例如“先调分块，再换解析器”。
+
+文档多到没法逐份评测时，用 `learn` 和 `ingest` 自动分流，并给每份文档做解析自检，见[下文](#大量文档自动分流--解析自检)。
 
 ## 快速开始
 
@@ -103,6 +105,46 @@ ragprobe 用 PDF 自带的文本层当作和解析器无关的“坐标系”：
 2. **定位块**：每个解析器切出的块，也在文本层里找到它的位置。
 3. **判断命中**：块的位置覆盖了证据位置的一半以上，才算命中。只是字面相似、但出现在别处的模板文字不算。同一段证据在文档里原样出现多次时，覆盖任意一处都算。
 
+## 大量文档：自动分流 + 解析自检
+
+`run` 用抽样评测选方案，不会逐份处理文档库。文档一多，就用下面两个命令：先在样本上**学出分流规则**，再让**每份文档自动走规则**。
+
+```bash
+ragprobe run ./sample_pdfs --parsers pymupdf,docling,mineru   # 1. 在 20–50 份样本上评测
+ragprobe learn ragprobe_out                                    # 2. 学出 policy.json，并和单用某个解析器对比
+ragprobe ingest ./all_pdfs --policy ragprobe_out/policy.json   # 3. 全部文档：分流 → 解析 → 自检 → 失败就换解析器
+```
+
+**ingest 对每份文档做四件事**：
+
+1. **打标签**：只读 PDF 文本层，毫秒级，不用解析器也不用 LLM。标签有扫描页、超长页、多栏、表格（按表格线判断）、图文混排。
+2. **选解析器**：按规则选，例如“默认 PyMuPDF4LLM，扫描件和多栏交给 Docling”。规则是一个能直接手改的小 JSON 文件。
+3. **自检**：把解析结果和文本层逐页对比，检查有没有整页丢失、扫描页是否完全没识别出文字、文本层的覆盖率是否太低。这一步不需要题目，每份文档都能跑。
+4. **回退**：自检不通过就换下一个解析器。每份文档的结果和原因写进 `manifest.jsonl`，最后仍不通过的文档单独列出来，交给人工处理。
+
+**规则怎么学**：`learn` 把每个候选解析器按真实运行的方式回放一遍，也就是先用这个解析器，自检不过就回退，时间两次都算。然后选自检失败最少的；失败一样多时，在召回率相差不到 3 分的范围内选最快的。之所以按回放来选，是因为偶尔失败、但能被回退救回来的快解析器，不应该输给一个慢 20 倍的解析器。
+
+**在对比实验的 30 份文档、128 道题上的结果**（`ragprobe learn` 的输出）。每个解析器都搭配它自己最好的分块方式：Docling 用 squeeze，另外两个不用。
+
+| 方案 | R@5 | 解析耗时 | 自检不通过的文档 | 坏页 |
+|---|---|---|---|---|
+| 只用 PyMuPDF4LLM | 75.0 | 3.2 分钟 | 7 | 21 |
+| 只用 Docling | 65.6 | 13.1 分钟 | 2 | 2 |
+| 只用 MinerU | 71.9 | 61.8 分钟 | 4 | 11 |
+| 分流 + 自检（留一法） | 75.0 | 10.8 分钟 | **0** | **0** |
+| 每份都选最好的（上限，实际做不到） | 80.5 | 23.1 分钟 | 0 | 0 |
+
+坏页 = 输出里整页丢失的文本页，加上完全没识别出文字的扫描页。
+
+- **召回率没有提高**：和单用最好的 PyMuPDF4LLM 持平。在这批文档上，分流的价值不在分数。
+- **收益是不再静默出错**：坏页从 21 降到 0，代价是耗时从 3.2 分钟涨到 10.8 分钟，多出来的时间主要花在扫描件的 OCR 上。和“全部交给重型解析器”相比，分流的分数更高、更快，坏页也更少。
+- **自检抓到的问题**：PyMuPDF4LLM 不做 OCR，扫描页输出为空；Docling 和 MinerU 会整页丢掉超长页。这类问题出题评测几乎看不到，因为扫描页不出题，丢掉的页上的题也只有几道。
+- **留一法**：每份文档都用“其余 29 份学出的规则”来分流，学出的规则和用全部 30 份学出的一致。
+- **学出的规则很简单**：默认用 PyMuPDF4LLM，扫描件交给 Docling，自检不过就回退到 Docling。没有 `--policy` 时，`ingest` 默认用的就是这套规则。
+- **规则依赖分块方式**：如果所有解析器都强制用 squeeze，`learn` 会多学出一条“多栏交给 Docling”。那是因为 squeeze 伤害了 PyMuPDF4LLM，不是多栏本身的问题。所以 `learn` 默认让每个解析器用它自己最好的分块方式，并把这个搭配写进 policy.json。
+
+自检**不检查**阅读顺序和表格结构：文字都在但顺序乱了，自检照样会通过。这类问题仍然要靠 `run` 的出题评测来发现。
+
 ## 局限
 
 - **扫描页**没有文本层，不出题，也无法按位置判断，只在页面体检里检查有没有被读出来。计划用一个独立的 OCR 提供坐标来补上。
@@ -115,7 +157,9 @@ ragprobe 用 PDF 自带的文本层当作和解析器无关的“坐标系”：
 - [ ] 扫描页：用独立 OCR 的坐标出题和定位
 - [ ] 表格按单元格坐标对齐
 - [ ] LLM 当裁判，并和位置判断对比、校准
-- [ ] Web 界面（上传 PDF → 看报告），部署到魔搭创空间或 Hugging Face Spaces
+- [x] Web 界面（上传 PDF → 看报告），已部署到[魔搭创空间](https://www.modelscope.cn/studios/Reyn131/ragprobe)
+- [x] 大量文档：按版面标签自动分流 + 解析自检 + 失败回退（`learn` / `ingest`）
+- [ ] 按页分流：只把扫描页、超长页单独交给重型解析器，而不是整份文档
 - [ ] CI 回归模式：升级解析器或改分块参数时自动重跑并对比
 
 ## License

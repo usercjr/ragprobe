@@ -26,6 +26,7 @@ class Page:
     height: float
     n_chars: int            # normalised text-layer characters on this page
     image_ratio: float      # share of the page area covered by images
+    n_rules: int = 0        # straight horizontal/vertical vector lines (table borders, underlines)
 
     @property
     def kind(self) -> str:
@@ -40,6 +41,26 @@ class Page:
     @property
     def very_tall(self) -> bool:
         return self.height > 3 * self.width
+
+
+def _count_rules(pg, max_paths: int = 5000) -> int:
+    """Horizontal/vertical vector lines longer than 10pt: a cheap signal for ruled tables."""
+    try:
+        drawings = pg.get_drawings()
+    except Exception:
+        return 0
+    n = 0
+    for d in drawings[:max_paths]:
+        for it in d.get('items', ()):
+            if it[0] == 'l':
+                a, b = it[1], it[2]
+                if (abs(a.y - b.y) < 1 and abs(a.x - b.x) > 10) or (abs(a.x - b.x) < 1 and abs(a.y - b.y) > 10):
+                    n += 1
+            elif it[0] == 're':
+                r = it[1]
+                if min(r.width, r.height) < 2 and max(r.width, r.height) > 10:
+                    n += 1
+    return n
 
 
 @dataclass
@@ -87,7 +108,8 @@ class TextLayer:
                 for info in pg.get_image_info():
                     r = fitz.Rect(info['bbox']) & pg.rect
                     img += max(0.0, r.width) * max(0.0, r.height)
-                pages.append(Page(pno, pg.rect.width, pg.rect.height, len(chars) - start_page, min(1.0, img / area)))
+                pages.append(Page(pno, pg.rect.width, pg.rect.height, len(chars) - start_page, min(1.0, img / area),
+                                  _count_rules(pg)))
         tl = cls(doc_id, ''.join(chars), np.array(page_of, np.int32),
                  np.array(boxes, np.float32).reshape(-1, 4), pages, blocks)
         tl._build_index()
