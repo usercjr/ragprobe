@@ -18,7 +18,7 @@ th{background:#f5f5f5}td.num{text-align:right;font-variant-numeric:tabular-nums}
 .alert{background:#fff3e0;border-left:4px solid #ef6c00;padding:8px 12px;margin:8px 0}
 .ok{background:#e8f5e9;border-left:4px solid #2e7d32;padding:8px 12px;margin:8px 0}
 .muted{color:#777;font-size:13px}pre{white-space:pre-wrap;background:#fafafa;border:1px solid #eee;padding:6px;font-size:12.5px;max-height:160px;overflow:auto;margin:2px 0}
-.best{background:#e8f5e9;font-weight:600}.worst{background:#ffebee}
+.best{background:#e8f5e9;font-weight:600}.worst{background:#ffebee}code{background:#f3f3f3;padding:0 3px;border-radius:3px}
 """
 
 
@@ -42,7 +42,7 @@ def _advice(res: dict) -> list[str]:
     combos = res['combos']
     lost = Counter(x['parser'] for x in res['lost_pages'])
     if not combos:
-        return _page_tips(res, lost)
+        return _route_tips(res) + _page_tips(res, lost)
     n = combos[0]['n']
     if 0 < n < 100:
         tips.append(f'只有 {n} 道题，<b>一道题就是 {100 / n:.1f} 分</b>。几分的差距可能只是一两道题，'
@@ -71,7 +71,102 @@ def _advice(res: dict) -> list[str]:
             tips.append(f'<b>{e(c["parser"])}</b> 有 {c["parse_lost"]}% 的题，证据在解析阶段就丢了，换分块和检索都救不回来。')
         if c['chunk_lost'] >= 10:
             tips.append(f'<b>{e(c["combo"])}</b> 有 {c["chunk_lost"]}% 的题，证据解析出来了但被分块切碎或打乱，试试更大的块或按结构切。')
-    return tips + _page_tips(res, lost)
+    return tips + _route_tips(res) + _page_tips(res, lost)
+
+
+CHECK_LABEL = {'ok': ('通过', '#2e7d32'), 'warn': ('注意', '#f9a825'), 'fail': ('不通过', '#c62828')}
+TAG_LABEL = {'scanned': '扫描页', 'tall': '超长页', 'multi_column': '多栏', 'table': '表格', 'image_heavy': '图文混排'}
+
+
+def _route_tips(res: dict) -> list[str]:
+    routing = res.get('routing') or []
+    if not routing:
+        return []
+    singles = [r for r in routing if r['name'].startswith('只用')]
+    routed = next((r for r in routing if not r['name'].startswith('只用')), None)
+    n_docs = len(res['docs'])
+    tips = []
+    bad = [r for r in singles if r['failed_docs']]
+    if bad:
+        tips.append('解析自检：' + '；'.join(f'只用 <b>{e(r["name"][3:])}</b> 有 {r["failed_docs"]} / {n_docs} 份文档不通过'
+                                         for r in bad) + '。不通过 = 有整页丢失、扫描页没识别出文字，或者文本覆盖率太低，详见“解析自检与分流”。')
+    if routed:
+        best = max(singles, key=lambda r: (r['recall'] or 0, -r['failed_docs']))
+        msg = (f'按规则分流 + 自检回退：每份文档按版面选解析器，自检不通过就换一个。结果 {routed["failed_docs"]} 份不通过'
+               f'（单用最好的 {e(best["name"][3:])} 是 {best["failed_docs"]} 份）')
+        if routed['recall'] is not None and best['recall'] is not None:
+            msg += f'，Recall@5 {routed["recall"]}（单用 {e(best["name"][3:])} {best["recall"]}）'
+        tips.append(msg + f'，解析共 {routed["seconds"]:.0f} 秒。文档多时用命令行 <code>ragprobe ingest</code> 批量这样处理。')
+    elif singles and singles[0]['failed_docs']:
+        tips.append('只选了一个解析器，自检不通过时没有备选。多勾一个解析器（例如 docling），报告会给出分流 + 回退的效果。')
+    return tips
+
+
+def _pages(ps: list[int]) -> str:
+    return '、'.join(str(p + 1) for p in ps[:8]) + ('…' if len(ps) > 8 else '')
+
+
+def _reasons_zh(c: dict) -> list[str]:
+    r = []
+    if c.get('error'):
+        r.append('出错：' + c['error'][:80])
+    if c.get('lost_pages'):
+        r.append(f'第 {_pages(c["lost_pages"])} 页整页丢失')
+    if c.get('no_ocr_pages'):
+        r.append(f'扫描页 {_pages(c["no_ocr_pages"])} 没读出文字')
+    if c.get('coverage') is not None and c['coverage'] < 0.8 and not c.get('lost_pages'):
+        r.append('覆盖率过低')
+    if c.get('ocr_pages'):
+        r.append(f'{c["ocr_pages"]} 页 OCR 结果无法核对')
+    return r
+
+
+def _check_section(res: dict) -> list[str]:
+    checks, routing = res.get('checks') or [], res.get('routing') or []
+    if not checks:
+        return []
+    parsers = res['settings']['parsers']
+    by = {(c['doc'], c['parser']): c for c in checks}
+    routed = next((r for r in routing if not r['name'].startswith('只用')), None)
+    out = ['<h2>解析自检与分流</h2><p class="muted">不出题也能做的检查：把每个解析器的输出和 PDF 文本层逐页对比，'
+           '看有没有整页丢失、扫描页有没有识别出文字、文本覆盖率够不够。它不检查阅读顺序和表格结构。'
+           '版面标签只读文本层，毫秒级，用来决定每份文档交给哪个解析器。</p>',
+           '<table><tr><th>文档</th><th>版面</th>' + ''.join(f'<th>{e(p)}</th>' for p in parsers)
+           + ('<th>分流结果</th>' if routed else '') + '</tr>']
+    for d in res['docs']:
+        tags = '、'.join(TAG_LABEL.get(t, t) for t in d.get('tags', [])) or '普通'
+        cells = []
+        for p in parsers:
+            c = by.get((d['doc'], p))
+            if not c:
+                cells.append('<td>–</td>')
+                continue
+            label, color = CHECK_LABEL[c['status']]
+            cov = f' {c["coverage"]:.0%}' if c['coverage'] is not None else ''
+            why = f'<br><span class="muted">{e("；".join(_reasons_zh(c)))}</span>' if _reasons_zh(c) else ''
+            cells.append(f'<td><b style="color:{color}">{label}</b><span class="muted">{cov}</span>{why}</td>')
+        route = ''
+        if routed:
+            tried, final = routed['choice'][d['doc']]
+            route = f'<td>{e(final)}' + (f'<br><span class="muted">{e(tried[0])} 不通过，已回退</span>' if len(tried) > 1 else '') + '</td>'
+        out.append(f'<tr><td>{e(d["doc"])}<br><span class="muted">{d["pages"]} 页</span></td><td>{e(tags)}</td>{"".join(cells)}{route}</tr>')
+    out.append('</table><p class="muted">百分比：PDF 文本层的文字有多少出现在解析结果里。扫描页没有文本层，只能看有没有读出文字，读得对不对无法核对。</p>')
+    if routing:
+        has_q = any(r['recall'] is not None for r in routing)
+        out.append('<table><tr><th>方案</th>' + ('<th>Recall@5</th>' if has_q else '')
+                   + '<th>自检不通过的文档</th><th>坏页</th><th>解析耗时</th><th>用到的解析器</th></tr>')
+        for r in routing:
+            used = '，'.join(f'{e(p)} {n} 份' for p, n in r['used'].items())
+            out.append(f'<tr><td>{e(r["name"])}</td>' + (f'<td class="num">{r["recall"] if r["recall"] is not None else "–"}</td>' if has_q else '')
+                       + f'<td class="num">{r["failed_docs"]}</td><td class="num">{r["bad_pages"]}</td>'
+                       f'<td class="num">{r["seconds"]:.0f} 秒</td><td>{used}</td></tr>')
+        rule = '默认 PyMuPDF4LLM，扫描件交给 Docling，自检不通过就回退到 Docling（规则来自 30 份文档的对比实验，只在选了这些解析器时生效）'
+        chs = routing[0].get('chunkers')
+        out.append('</table><p class="muted">坏页 = 最终输出里整页丢失的文本页 + 没识别出文字的扫描页。'
+                   f'分流规则：{rule}。分流和回退的耗时按每个试过的解析器累加。'
+                   + (f'Recall@5 用每个解析器分数最高的分块方式：{e("，".join(f"{p} {c}" for p, c in chs.items()))}。' if chs and has_q else '')
+                   + '</p>')
+    return out
 
 
 def _page_tips(res: dict, lost: Counter) -> list[str]:
@@ -99,6 +194,7 @@ def render(res: dict, path: str) -> str:
     names = [c['combo'] for c in combos]
     if not combos:
         parts.append('<div class="ok">这次只做了页面体检，没有出题和打分。填入 API key 后再运行，就能看到各组合的检索对比。</div>')
+        parts.extend(_check_section(res))
     else:
         # combos
         parts.append('<h2>各组合对比</h2>' + _legend())
@@ -113,6 +209,8 @@ def render(res: dict, path: str) -> str:
                          f'<td class="num">{c["sec_per_page"] if c["sec_per_page"] is not None else "–"}</td></tr>')
         parts.append('</table><p class="muted">题目去向：每道题按“解析 → 分块 → 检索”逐环检查，记在第一个失败的环节。'
                      '“分块后对不上”也包括块里的文字顺序被打乱、无法定位回原文的情况（常见于表格）。</p>')
+
+        parts.extend(_check_section(res))
 
         # by doc
         parts.append('<h2>按文档：哪些是难文档</h2><p class="muted">各组合差距大的文档排在前面。'

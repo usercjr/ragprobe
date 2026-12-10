@@ -10,8 +10,11 @@ from dataclasses import asdict
 
 from . import parsers as P
 from . import questions as Q
+from .check import check_parse
 from .chunking import chunk_doc
 from .diagnose import doc_profile, find_lost_pages
+from .routing import DocData, doc_tags
+from .routing import summary as route_summary
 from .scoring import STAGES, Embedder, evaluate_combo, summarize
 from .textlayer import TextLayer
 
@@ -45,13 +48,21 @@ def run(pdf_dir: str, out: str, parsers: list[str], chunkers: list[str], n_quest
                 say(f'  {parser} failed on {d}: {parsed[parser][d]["error"][:200]}')
         say(f'parsed with {parser} ({time.time() - t0:.0f}s)')
 
-    # 2. question-free checks
+    # 2. question-free checks: lost pages, layout tags, a check of every parse, routing without questions
     lost = [asdict(x) for d, tl in layers.items() for x in find_lost_pages(tl, {p: parsed[p][d] for p in parsers})]
-    profiles = [doc_profile(tl) for tl in layers.values()]
+    profiles = [doc_profile(tl) | {'tags': doc_tags(tl)} for tl in layers.values()]
+    checks = {d: {p: check_parse(tl, parsed[p][d], p) for p in parsers} for d, tl in layers.items()}
+    check_rows = [{'doc': d, 'parser': p, 'status': c.status, 'coverage': c.coverage, 'lost_pages': c.lost_pages,
+                   'no_ocr_pages': c.no_ocr_pages, 'ocr_pages': c.ocr_pages, 'error': c.error, 'reasons': c.reasons,
+                   'seconds': c.seconds} for d, cs in checks.items() for p, c in cs.items()]
+    route_docs = [DocData(pr['doc'], pr['tags'], pr['pages'], checks[pr['doc']], {p: 0 for p in parsers}, 0)
+                  for pr in profiles]
     settings = {'parsers': parsers, 'chunkers': chunkers, 'embed_model': embed_model, 'k': 5,
                 'pdf_dir': os.path.abspath(pdf_dir)}
-    empty = {'docs': profiles, 'lost_pages': lost, 'questions': [], 'combos': [], 'by_doc': {}, 'by_type': {},
-             'per_question': {}, 'settings': settings}
+    empty = {'docs': profiles, 'lost_pages': lost, 'checks': check_rows, 'routing': route_summary(route_docs, parsers),
+             'questions': [], 'combos': [], 'by_doc': {}, 'by_type': {}, 'per_question': {}, 'settings': settings}
+    n_fail = sum(r['status'] == 'fail' for r in check_rows)
+    say(f'parse check: {n_fail} of {len(check_rows)} parses failed')
     if diagnose_only:
         say('page check only (no questions)')
         empty['question_info'] = {'source': None}
@@ -115,8 +126,20 @@ def run(pdf_dir: str, out: str, parsers: list[str], chunkers: list[str], n_quest
     qtype = {q.id: q.type for q in qs}
     by_type = {name: {t: summarize([r for r in res if qtype[r.qid] == t]) for t in sorted(set(qtype.values()))}
                for name, res in per_q.items()}
+    # 6. routing with questions: each parser judged with its best chunker, as it would be deployed
+    best_ch = {p: max((c for c in combos if c['parser'] == p), key=lambda c: c['recall@5'])['chunker'] for p in parsers}
+    for rd in route_docs:
+        for p in parsers:
+            rows = [r for r in per_q[f'{p} | {best_ch[p]}'] if r.doc == rd.doc]
+            rd.hits[p] = sum(r.stage == 'hit' for r in rows)
+            rd.n_q = len(rows)
+    routing = route_summary(route_docs, parsers)
+    for row in routing:
+        row['chunkers'] = best_ch
+
     result = {
-        'docs': profiles, 'lost_pages': lost, 'questions': [asdict(q) | {'regions': None} for q in qs],
+        'docs': profiles, 'lost_pages': lost, 'checks': check_rows, 'routing': routing,
+        'questions': [asdict(q) | {'regions': None} for q in qs],
         'question_info': q_info, 'combos': combos, 'by_doc': by_doc, 'by_type': by_type,
         'per_question': {name: [asdict(r) for r in res] for name, res in per_q.items()},
         'settings': settings,

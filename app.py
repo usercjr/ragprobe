@@ -54,9 +54,11 @@ INTRO = f"""
 # ragprobe：你的 PDF 在 RAG 里掉分掉在哪
 
 上传几份 PDF，选要对比的解析器和分块方式。ragprobe 会：
-1. **页面体检**：找出扫描页、超长页，以及被解析器整页丢掉、却没有报错的页。不需要 API key。
+1. **解析自检与分流**：把每个解析器的输出和 PDF 文本层逐页对比，找出整页丢失、扫描页没读出文字的情况；再按版面（扫描页、超长页、多栏、表格）给每份文档选解析器，自检不通过就换一个。不需要 API key。
 2. **出题**：用 LLM 从 PDF 自带的文本层出题，证据记成原文里的位置，不偏向任何解析器。
 3. **逐题追踪**：每个“解析器 × 分块”组合检索一遍，记下每道题是命中了，还是丢在了解析、分块或检索环节。
+
+文档很多时，在本地用 `ragprobe learn` 学出分流规则，再用 `ragprobe ingest` 批量处理，见源码说明。
 
 限制：最多 {MAX_FILES} 个文件、共 {MAX_PAGES} 页、每个文件不超过 {MAX_MB:g} MB。在免费 CPU 上，Docling 每页约 5–10 秒。
 [源码与说明](https://github.com/usercjr/ragprobe) · [背后的实验](https://github.com/usercjr/zh-pdf-parser-rag-bakeoff)

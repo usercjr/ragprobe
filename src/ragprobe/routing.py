@@ -82,6 +82,8 @@ def attempts(policy: dict, tags: list[str], available: list[str] | None = None) 
     for p in [first, *policy.get('fallback', [])]:
         if p not in order and (available is None or p in available):
             order.append(p)
+    if available:  # the policy's parsers are not installed: use what is, in the given order
+        order += [p for p in available if p not in order][:max(0, 1 - len(order))]
     return order
 
 
@@ -187,6 +189,7 @@ class Outcome:
     bad_pages: int = 0          # lost text pages + scanned pages without text, in the final output
     used: dict = field(default_factory=dict)
     fallbacks: int = 0
+    choice: dict = field(default_factory=dict)   # doc -> (parsers tried in order, parser kept)
 
     @property
     def recall(self) -> float:
@@ -214,7 +217,19 @@ def replay(name: str, docs: list[DocData], choose, use_check: bool) -> Outcome:
         o.bad_pages += len(c.lost_pages) + len(c.no_ocr_pages)
         o.used[final] = o.used.get(final, 0) + 1
         o.fallbacks += len(tried) > 1
+        o.choice[d.doc] = (tried, final)
     return o
+
+
+def summary(docs: list[DocData], parsers: list[str], policy: dict = DEFAULT_POLICY) -> list[dict]:
+    """Each selected parser on its own, and (with 2+ parsers) the policy with check and fallback, as rows
+    for the report. Recall is over the documents' questions (0 questions: only the check columns mean anything)."""
+    outs = [replay(f'只用 {p}', docs, lambda d, p=p: [p], False) for p in parsers]
+    if len(parsers) > 1:
+        outs.append(replay('按规则分流 + 自检回退', docs, lambda d: attempts(policy, d.tags, parsers), True))
+    return [{'name': o.name, 'recall': o.recall if o.n_q else None, 'n_q': o.n_q, 'seconds': round(o.seconds, 1),
+             'failed_docs': o.failed_docs, 'bad_pages': o.bad_pages, 'fallbacks': o.fallbacks, 'used': o.used,
+             'choice': o.choice} for o in outs]
 
 
 def compare(docs: list[DocData], parsers: list[str], policy: dict, margin: float = 3.0) -> list[Outcome]:
